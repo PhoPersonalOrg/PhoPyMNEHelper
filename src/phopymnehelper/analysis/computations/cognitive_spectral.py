@@ -318,6 +318,17 @@ def compute_cognitive_spectral_series(
     method_l = str(method).lower()
     if method_l not in ("irasa", "specparam"):
         raise ValueError("method must be 'irasa' or 'specparam'")
+    if method_l == "specparam":
+        try:
+            import specparam  # noqa: F401
+        except ImportError:
+            warnings.warn(
+                "specparam is not installed in this Python environment; cognitive_spectral will use IRASA instead. "
+                "Sync PhoOfflineEEGAnalysis (specparam is listed in pyproject.toml) or run: uv pip install specparam",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            method_l = "irasa"
     if channel_agg not in ("mean", "median"):
         raise ValueError("channel_agg must be 'mean' or 'median'")
     if window_sec <= 0 or step_sec <= 0:

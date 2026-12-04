@@ -938,6 +938,13 @@ class LabRecorderXDF:
                                 stream_datetimes=stream_datetimes,
                             ))
 
+                    _stream_type = str(stream_info_dict.get('type', '') or '')
+                    if self._is_iograph_stream(_stream_type, name):
+                        # Irregular continuous Position (x/y); timeline builds detailed_df via pyxdf.
+                        # Do not coerce multi-channel float samples into MNE Annotation descriptions.
+                        logger.debug('skipping MNE Annotations/RawArray for IOGraph stream "%s" (handled as continuous x/y detail)', name)
+                        continue
+
                     if (fs == 0):  
                         # irregular event streams
                         ch_names = ['TextLogger_Markers']
