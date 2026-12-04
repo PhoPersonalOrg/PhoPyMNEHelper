@@ -24,6 +24,7 @@ dependencies = [
     "dill>=0.3.5.1",
     "pyedflib>=0.1.42",
     "umap-learn>=0.5.12",
+    "specparam>=2.0.0rc7",
 ]
 
 [tool.pyrefly]
