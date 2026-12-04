@@ -1,6 +1,6 @@
 from __future__ import annotations
 from pathlib import Path
-from typing import Any, Dict, Literal, Mapping, Optional, Sequence, Tuple, TypeAlias
+from typing import Any, Dict, Literal, Mapping, Optional, Sequence, Tuple, TypeAlias  # noqa: F401 — Literal/TypeAlias retained for nearby comments
 
 import phopymnehelper.type_aliases as types
 from phopymnehelper.EEG_data import EEGComputations
@@ -97,7 +97,14 @@ class EEGComputationRegistryHelper:
 
 
     @classmethod
-    def run_eeg_computations_graph(cls, raw: Any, session: SessionFingerprint, global_params: Optional[Mapping[str, Any]] = None, goals: Optional[Sequence[types.EEGComputationId]] = None, registry: Optional[ComputationRegistry] = None, cache: Optional[DiskComputationCache] = None, use_cache: bool = True, parallel: bool = False, max_workers: int = 4, extras: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+    def run_eeg_computations_graph(cls, raw: Any, session: SessionFingerprint, global_params: Optional[Mapping[str, Any]] = None, goals: Optional[Sequence[types.EEGComputationId]] = None, registry: Optional[ComputationRegistry] = None, cache: Optional[DiskComputationCache] = None, use_cache: bool = True, parallel: bool = False, max_workers: int = 4, extras: Optional[Mapping[str, Any]] = None, params_by_node: Optional[Mapping[str, Mapping[str, Any]]] = None) -> Dict[str, Any]:
+        out, _meta = cls.run_eeg_computations_graph_with_provenance(raw=raw, session=session, global_params=global_params, goals=goals, registry=registry, cache=cache, use_cache=use_cache, parallel=parallel, max_workers=max_workers, extras=extras, params_by_node=params_by_node)
+        return out
+
+
+    @classmethod
+    def run_eeg_computations_graph_with_provenance(cls, raw: Any, session: SessionFingerprint, global_params: Optional[Mapping[str, Any]] = None, goals: Optional[Sequence[types.EEGComputationId]] = None, registry: Optional[ComputationRegistry] = None, cache: Optional[DiskComputationCache] = None, use_cache: bool = True, parallel: bool = False, max_workers: int = 4, extras: Optional[Mapping[str, Any]] = None, params_by_node: Optional[Mapping[str, Mapping[str, Any]]] = None) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
+        """Run the EEG graph and return ``(outputs_by_goal, provenance_by_node)``."""
         reg = registry
         if reg is None:
             reg = cls.ensure_default_eeg_registry()
@@ -107,8 +114,7 @@ class EEGComputationRegistryHelper:
         g = tuple(goals) if goals is not None else EEG_COMPUTATION_IDS_ORDERED
         ctx = RunContext(session=session, raw=raw, extras=dict(extras or {}))
         ex = GraphExecutor(reg, cache)
-        return ex.run(ctx, g, global_params=global_params, use_cache=use_cache and cache is not None, parallel=parallel, max_workers=max_workers)
-
+        return ex.run_with_provenance(ctx, g, global_params=global_params, params_by_node=params_by_node, use_cache=use_cache and cache is not None, parallel=parallel, max_workers=max_workers)
 
 
     @classmethod
