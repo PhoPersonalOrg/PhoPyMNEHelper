@@ -365,9 +365,10 @@ class IOGraphProcessor:
     @classmethod
     def master_df_to_detail_df(cls, master_df: pd.DataFrame) -> pd.DataFrame:
         present_psychometric_cols = [c for c in cls.all_psychometric_detail_cols if c in master_df.columns]
+        kinematics_cols = ["speed", "jerk"]
         base_cols = ["t", "x", "y", "session_index", "source_file_name"]
         if master_df.empty:
-            return pd.DataFrame(columns=[*base_cols, *present_psychometric_cols])
+            return pd.DataFrame(columns=[*base_cols, *present_psychometric_cols, *kinematics_cols])
         take_cols = ["sample_time", "x", "y", "session_index", "source_file_name", *present_psychometric_cols]
         detail_df = master_df[take_cols].copy()
         detail_df["t"] = (
@@ -377,7 +378,64 @@ class IOGraphProcessor:
             .to_numpy()
         )
         detail_df = detail_df.drop(columns=["sample_time"]).sort_values("t", kind="stable").reset_index(drop=True)
-        return detail_df[[*base_cols, *present_psychometric_cols]]
+        detail_df = detail_df[[*base_cols, *present_psychometric_cols]]
+        return cls.ensure_kinematics_on_detail_df(detail_df)
+
+    @classmethod
+    def compute_2d_speed_jerk(cls, detail_df: pd.DataFrame) -> pd.DataFrame:
+        """Compute per-sample 2D speed and jerk from a detail dataframe (`t`, `x`, `y`).
+
+        speed = sqrt(dx^2 + dy^2) with dx/dy = np.diff(..., prepend=first) so index 0 is 0.
+        jerk = 2nd-order difference of speed (np.diff(speed, n=2)), padded with two leading zeros.
+
+        Returns an index-aligned DataFrame with columns ``['speed', 'jerk']``.
+        """
+        out_cols = ["speed", "jerk"]
+        if detail_df is None or detail_df.empty or not {"x", "y"}.issubset(detail_df.columns):
+            return pd.DataFrame(columns=out_cols)
+
+        n = len(detail_df)
+        if n < 1:
+            return pd.DataFrame(columns=out_cols, index=detail_df.index)
+
+        x = pd.to_numeric(detail_df["x"], errors="coerce").to_numpy(dtype=float)
+        y = pd.to_numeric(detail_df["y"], errors="coerce").to_numpy(dtype=float)
+        dx = np.diff(x, prepend=x[0])
+        dy = np.diff(y, prepend=y[0])
+        speed = np.sqrt(dx**2 + dy**2)
+
+        jerk = np.zeros(n, dtype=float)
+        if n >= 3:
+            jerk[2:] = np.diff(speed, n=2)
+
+        return pd.DataFrame({"speed": speed, "jerk": jerk}, index=detail_df.index)
+
+
+    @classmethod
+    def ensure_kinematics_on_detail_df(cls, detail_df: Optional[pd.DataFrame]) -> pd.DataFrame:
+        """Ensure ``speed``/``jerk`` columns exist on a detail dataframe (copy when adding)."""
+        if detail_df is None:
+            return pd.DataFrame(columns=["t", "x", "y", "speed", "jerk"])
+        if not isinstance(detail_df, pd.DataFrame):
+            return detail_df
+        if detail_df.empty:
+            out = detail_df.copy()
+            for col in ("speed", "jerk"):
+                if col not in out.columns:
+                    out[col] = pd.Series(dtype=float)
+            return out
+        if "speed" in detail_df.columns and "jerk" in detail_df.columns:
+            return detail_df
+        if not {"x", "y"}.issubset(detail_df.columns):
+            return detail_df
+        kin_df = cls.compute_2d_speed_jerk(detail_df)
+        if kin_df.empty:
+            return detail_df
+        out = detail_df.copy()
+        out["speed"] = kin_df["speed"].to_numpy(dtype=float, copy=False)
+        out["jerk"] = kin_df["jerk"].to_numpy(dtype=float, copy=False)
+        return out
+
 
     @classmethod
     def compute_psychomotor_metrics(cls, detail_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:

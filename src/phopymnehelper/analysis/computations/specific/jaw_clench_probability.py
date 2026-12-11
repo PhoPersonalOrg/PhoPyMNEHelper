@@ -342,7 +342,7 @@ class JawClenchProbabilityComputation(SpecificComputationBase):
     def compute(self, ctx: RunContext, params: Mapping[str, Any], dep_outputs: Mapping[str, Any]) -> Any:
         if ctx.raw is None:
             raise ValueError("JawClenchProbabilityComputation requires ctx.raw")
-        return self.compute_jaw_clench_probability_from_raw(ctx.raw, **dict(params))
+        return self.compute_jaw_clench_probability_from_raw(ctx.raw, **self.accepted_kwargs(self.compute_jaw_clench_probability_from_raw, params))
 
 
     @classmethod
