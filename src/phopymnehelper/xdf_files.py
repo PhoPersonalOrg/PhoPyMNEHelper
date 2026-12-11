@@ -1020,7 +1020,9 @@ class LabRecorderXDF:
         else:
             earliest_stream_start_datetime = None
             if should_load_full_file_data:
-                raise ValueError(f'we need the stream start custom metadata unless in `(should_load_full_file_data==False)` mode.')
+                if getattr(self, 'file_datetime', None) is None:
+                    raise ValueError(f'we need the stream start custom metadata (or an XDF header datetime) unless in `(should_load_full_file_data==False)` mode.')
+                logger.warning('XDF has no phopylslhelper stream start metadata; falling back to XDF header datetime %s (second-level precision).', self.file_datetime)
             # assert (not should_load_full_file_data), f"we need this unless in `(should_load_full_file_data==False)` mode."
 
         if ('stream_start_lsl_local_offset_seconds' in stream_infos.columns) and (earliest_stream_start_datetime is not None):
