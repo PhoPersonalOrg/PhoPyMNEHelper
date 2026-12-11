@@ -54,16 +54,19 @@ class HistoricalData:
     
 
     @classmethod
-    def get_recording_files(cls, recordings_dir: Union[Path, List[Path]], recordings_extensions = ['.fif']):
+    def get_recording_files(cls, recordings_dir: Union[Path, List[Path]], recordings_extensions = ['.fif'], recursive: bool = False):
         found_recording_files = []
+        glob_prefix: str = "**/*" if recursive else "*"
         for ext in recordings_extensions:
             if isinstance(recordings_dir, (List, Tuple)):
                 ## iterate through to get the files
                 for a_recordings_dir in recordings_dir:
-                    found_recording_files.extend(a_recordings_dir.glob(f"*{ext}"))
+                    found_recording_files.extend(Path(a_recordings_dir).glob(f"{glob_prefix}{ext}"))
+                ## END for a_recordings_dir in recordings_dir...
+
             else:
                 ## single file
-                found_recording_files.extend(recordings_dir.glob(f"*{ext}"))
+                found_recording_files.extend(Path(recordings_dir).glob(f"{glob_prefix}{ext}"))
             # found_recording_files.extend(recordings_dir.glob(f"*{ext.upper()}"))
         try:
             found_recording_files.sort(key=lambda f: (-(f.stat().st_mtime), f.name.lower()[::-1]))
@@ -102,6 +105,22 @@ class HistoricalData:
                 except ValueError:
                     continue
         raise ValueError(f"Filename '{filename}' does not contain a recognized datetime.")
+
+
+    @classmethod
+    def extract_datetime_from_path(cls, path: Union[Path, str]) -> datetime:
+        """Extract recording start datetime from the file basename, falling back to the parent folder name.
+        Supports nested exports like 'session_2026-12-08T15-32-15.936809/recording.xdf'.
+        """
+        path = Path(path)
+        try:
+            return cls.extract_datetime_from_filename(path.name)
+        except ValueError:
+            pass
+        try:
+            return cls.extract_datetime_from_filename(path.parent.name)
+        except ValueError:
+            raise ValueError(f"Path '{path}' does not contain a recognized datetime in its basename or parent folder name.")
 
 
 
