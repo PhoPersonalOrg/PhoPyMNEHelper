@@ -391,6 +391,16 @@ class LabRecorderXDF:
 
 
     @classmethod
+    def _is_interaction_stream(cls, stream_type: str, stream_name: str) -> bool:
+        """continuous_video_recorder ``InteractionEvents`` (type ``Events``, string samples)."""
+        name = str(stream_name or "")
+        stype = str(stream_type or "").upper()
+        if name == "InteractionEvents":
+            return True
+        return stype == "EVENTS" and "interaction" in name.lower()
+
+
+    @classmethod
     def _is_iograph_stream(cls, stream_type: str, stream_name: str) -> bool:
         return stream_type.upper() == 'POSITION' and stream_name == 'IOGraph_Mouse'
 
@@ -425,6 +435,14 @@ class LabRecorderXDF:
             return names
         if cls._is_log_stream(stream_type, stream_name):
             return modality_channels_dict['LOG']
+        if cls._is_interaction_stream(stream_type, stream_name):
+            labels = ["summary", "metadata"]
+            n = int(n_columns)
+            if n <= 0:
+                return ["summary"]
+            if n <= len(labels):
+                return labels[:n]
+            return labels + [f"Channel_{i}" for i in range(len(labels), n)]
         if cls._is_iograph_stream(stream_type, stream_name):
             return ['x', 'y']
         return [f'Channel_{i}' for i in range(n_columns)]
