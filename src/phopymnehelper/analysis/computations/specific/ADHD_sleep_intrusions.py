@@ -307,7 +307,7 @@ class ThetaDeltaSleepIntrusionComputation(SpecificComputationBase):
     def compute(self, ctx: RunContext, params: Mapping[str, Any], dep_outputs: Mapping[str, Any]) -> Any:
         if ctx.raw is None:
             raise ValueError("ThetaDeltaSleepIntrusionComputation requires ctx.raw")
-        return self.compute_theta_delta_sleep_intrusion_series(ctx.raw, **dict(params))
+        return self.compute_theta_delta_sleep_intrusion_series(ctx.raw, **self.accepted_kwargs(self.compute_theta_delta_sleep_intrusion_series, params))
 
 
     @classmethod

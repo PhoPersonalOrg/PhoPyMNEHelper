@@ -684,7 +684,7 @@ class FrameMentalStatesComputation(SpecificComputationBase):
     def compute(self, ctx: RunContext, params: Mapping[str, Any], dep_outputs: Mapping[str, Any]) -> Any:
         if ctx.raw is None:
             raise ValueError("FrameMentalStatesComputation requires ctx.raw")
-        return self.compute_frame_mental_states_from_raw(ctx.raw, **dict(params))
+        return self.compute_frame_mental_states_from_raw(ctx.raw, **self.accepted_kwargs(self.compute_frame_mental_states_from_raw, params))
 
 
     @classmethod
