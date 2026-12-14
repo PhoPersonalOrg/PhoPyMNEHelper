@@ -14,6 +14,7 @@ from phopymnehelper.analysis.computations.specific.EEG_Spectograms import EEGSpe
 from phopymnehelper.analysis.computations.specific.eeg_manifold_computation import EEGManifoldComputation
 from phopymnehelper.analysis.computations.specific.cognitive_spectral_computation import CognitiveSpectralComputation
 from phopymnehelper.analysis.computations.specific.frontal_midline_theta import FrontalMidlineThetaComputation
+from phopymnehelper.analysis.computations.specific.eeg_heart_rate import EegHeartRateComputation
 from phopymnehelper.analysis.computations.specific.jaw_clench_probability import JawClenchProbabilityComputation
 from phopymnehelper.analysis.computations.specific.mental_states import FrameMentalStatesComputation
 
@@ -73,6 +74,7 @@ class EEGComputationRegistryHelper:
         cls._register_node_if_absent(registry, ThetaDeltaSleepIntrusionComputation().to_computation_node())
         cls._register_node_if_absent(registry, FrontalMidlineThetaComputation().to_computation_node())
         cls._register_node_if_absent(registry, JawClenchProbabilityComputation().to_computation_node())
+        cls._register_node_if_absent(registry, EegHeartRateComputation().to_computation_node())
         cls._register_node_if_absent(registry, FrameMentalStatesComputation().to_computation_node())
         cls._register_node_if_absent(registry, AmphPeriEventSpectrogramComputation().to_computation_node())
         cls._register_node_if_absent(registry, EEGManifoldComputation().to_computation_node())
@@ -111,7 +113,7 @@ class EEGComputationRegistryHelper:
         if reg is None:
             reg = cls.ensure_default_eeg_registry()
         else:
-            if not reg.has("spectogram") or not reg.has("bad_epochs") or not reg.has("theta_delta_sleep_intrusion") or (not reg.has("frontal_midline_theta")) or (not reg.has("jaw_clench_probability")) or (not reg.has("mental_states")) or (not reg.has("amph_peri_event_spectrogram")) or (not reg.has("eeg_manifold")) or (not reg.has("cognitive_spectral")):
+            if not reg.has("spectogram") or not reg.has("bad_epochs") or not reg.has("theta_delta_sleep_intrusion") or (not reg.has("frontal_midline_theta")) or (not reg.has("jaw_clench_probability")) or (not reg.has("eeg_heart_rate")) or (not reg.has("mental_states")) or (not reg.has("amph_peri_event_spectrogram")) or (not reg.has("eeg_manifold")) or (not reg.has("cognitive_spectral")):
                 cls.register_eeg_computation_nodes(reg)
         g = tuple(goals) if goals is not None else EEG_COMPUTATION_IDS_ORDERED
         ctx = RunContext(session=session, raw=raw, extras=dict(extras or {}))
