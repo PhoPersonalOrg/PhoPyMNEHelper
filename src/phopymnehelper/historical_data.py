@@ -80,6 +80,12 @@ class HistoricalData:
                         continue
                     seen.add(key)
                     found_recording_files.append(candidate)
+                ## END for candidate in matcher(f"*{ext}")...
+
+            ## END for a_recordings_dir in dirs...
+
+        ## END for ext in recordings_extensions...
+
         try:
             found_recording_files.sort(key=lambda f: (-(f.stat().st_mtime), f.name.lower()[::-1]))
         except Exception as e:
@@ -121,16 +127,19 @@ class HistoricalData:
 
 
     @classmethod
-    def extract_datetime_from_path(cls, path: Union[str, Path]) -> datetime:
-        """Extract datetime from *path* basename, then parent folder name (Flutter ``session_*``)."""
-        p = Path(path)
+    def extract_datetime_from_path(cls, path: Union[Path, str]) -> datetime:
+        """Extract recording start datetime from the file basename, falling back to the parent folder name.
+        Supports nested exports like 'session_2026-12-08T15-32-15.936809/recording.xdf'.
+        """
+        path = Path(path)
         try:
-            return cls.extract_datetime_from_filename(p.name)
+            return cls.extract_datetime_from_filename(path.name)
         except ValueError:
-            parent_name = p.parent.name if p.parent is not None else ""
-            if parent_name:
-                return cls.extract_datetime_from_filename(parent_name)
-            raise
+            pass
+        try:
+            return cls.extract_datetime_from_filename(path.parent.name)
+        except ValueError:
+            raise ValueError(f"Path '{path}' does not contain a recognized datetime in its basename or parent folder name.")
 
 
 

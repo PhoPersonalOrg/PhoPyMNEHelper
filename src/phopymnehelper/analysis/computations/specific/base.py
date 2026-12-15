@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import inspect
 from abc import ABC, abstractmethod
-from typing import Any, Callable, ClassVar, Mapping, Optional, Tuple
+from typing import Any, Callable, ClassVar, Dict, Mapping, Optional, Tuple
 
 from phopymnehelper.analysis.computations.protocol import ArtifactKind, ComputationNode, RunContext, RunFn
 
@@ -61,6 +62,15 @@ class SpecificComputationBase(ABC):
         except (BaseException, RuntimeError) as exc:
             self.on_computation_failed(exc)
             raise
+
+
+    @classmethod
+    def accepted_kwargs(cls, fn: Callable[..., Any], params: Mapping[str, Any]) -> Dict[str, Any]:
+        """Subset of *params* that *fn* accepts. The executor merges ``global_params`` into every node's params, so nodes forwarding params into strict signatures must filter them."""
+        sig = inspect.signature(fn)
+        if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+            return dict(params)
+        return {k: v for k, v in params.items() if k in sig.parameters}
 
 
     def run_fn(self) -> RunFn:

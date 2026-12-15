@@ -17,3 +17,4 @@ src/phopymnehelper/resources/ElectrodeLayouts/head_bem_1922V_fill.stl
 src/phopymnehelper/analysis/computations/specific/__init__.py
 .junie/AGENTS.md
 .coverage
+.cursor/hooks/state/continual-learning.json

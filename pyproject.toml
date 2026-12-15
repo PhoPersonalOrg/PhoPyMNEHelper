@@ -27,6 +27,12 @@ dependencies = [
     "specparam>=2.0.0rc7",
 ]
 
+[project.optional-dependencies]
+screen = [
+    "av>=12.0",
+    "opencv-python>=4.5.0",
+]
+
 [tool.pyrefly]
 project-includes = ["**/*.py*", "**/*.ipynb"]
 
