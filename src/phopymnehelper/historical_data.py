@@ -54,22 +54,37 @@ class HistoricalData:
     
 
     @classmethod
-    def get_recording_files(cls, recordings_dir: Union[Path, List[Path]], recordings_extensions = ['.fif']):
+    def get_recording_files(cls, recordings_dir: Union[Path, List[Path]], recordings_extensions = ['.fif'], recursive: bool = False):
+        """Collect recording files under one or more roots.
+
+        When *recursive* is True, search with ``rglob`` (e.g. Flutter
+        ``session_*/recording.xdf`` trees). Default stays flat for FIF/CSV callers.
+        """
         found_recording_files = []
+        seen = set()
+        dirs = recordings_dir if isinstance(recordings_dir, (List, Tuple)) else [recordings_dir]
         for ext in recordings_extensions:
-            if isinstance(recordings_dir, (List, Tuple)):
-                ## iterate through to get the files
-                for a_recordings_dir in recordings_dir:
-                    found_recording_files.extend(a_recordings_dir.glob(f"*{ext}"))
-            else:
-                ## single file
-                found_recording_files.extend(recordings_dir.glob(f"*{ext}"))
-            # found_recording_files.extend(recordings_dir.glob(f"*{ext.upper()}"))
+            for a_recordings_dir in dirs:
+                a_dir = Path(a_recordings_dir)
+                if not a_dir.exists():
+                    continue
+                matcher = a_dir.rglob if recursive else a_dir.glob
+                for candidate in matcher(f"*{ext}"):
+                    if not candidate.is_file():
+                        continue
+                    try:
+                        key = candidate.resolve()
+                    except OSError:
+                        key = candidate
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    found_recording_files.append(candidate)
         try:
             found_recording_files.sort(key=lambda f: (-(f.stat().st_mtime), f.name.lower()[::-1]))
         except Exception as e:
             raise
-        
+
         return found_recording_files
 
 
@@ -83,6 +98,7 @@ class HistoricalData:
             '20250618-185519-Epoc X-raw.fif', # '20250618-185519'
             'eeg_data_2025-08-12T02-56-32.509841.csv',
             'LabRecorder_Apogee_2025-11-04T105347.435Z_eeg.xdf',
+            'session_2026-12-08T15-32-15.936809',
         """
         candidates = re.findall(r'\d{4}[-_]?\d{2}[-_]?\d{2}[ T_-]?\d{2}[:\-]?\d{2}[:\-]?\d{2}', filename)
         for cand in candidates:
@@ -102,6 +118,19 @@ class HistoricalData:
                 except ValueError:
                     continue
         raise ValueError(f"Filename '{filename}' does not contain a recognized datetime.")
+
+
+    @classmethod
+    def extract_datetime_from_path(cls, path: Union[str, Path]) -> datetime:
+        """Extract datetime from *path* basename, then parent folder name (Flutter ``session_*``)."""
+        p = Path(path)
+        try:
+            return cls.extract_datetime_from_filename(p.name)
+        except ValueError:
+            parent_name = p.parent.name if p.parent is not None else ""
+            if parent_name:
+                return cls.extract_datetime_from_filename(parent_name)
+            raise
 
 
 
