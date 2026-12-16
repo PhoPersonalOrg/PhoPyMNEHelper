@@ -200,7 +200,7 @@ class FrontalMidlineThetaComputation(SpecificComputationBase):
         if not np.any(band_mask):
             power = np.full(t_bins.size, np.nan, dtype=float)
         else:
-            power = np.trapz(sxx[band_mask, :], freqs[band_mask], axis=0)
+            power = np.trapezoid(sxx[band_mask, :], freqs[band_mask], axis=0)
 
         times = t_bins + window_sec / 2.0
         return cls._mask_stft_bins_from_sample_mask(

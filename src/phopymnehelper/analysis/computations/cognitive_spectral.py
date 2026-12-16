@@ -95,7 +95,7 @@ def _trapz_band_power(freqs: np.ndarray, psd: np.ndarray, band: Tuple[float, flo
     mask = (freqs >= lo) & (freqs <= hi)
     if not np.any(mask):
         return float("nan")
-    return float(np.trapz(psd[mask], freqs[mask]))
+    return float(np.trapezoid(psd[mask], freqs[mask]))
 
 
 def estimate_iaf_hz(freqs: np.ndarray, psd: np.ndarray, *, fmin: float = DEFAULT_IAF_FMIN, fmax: float = DEFAULT_IAF_FMAX) -> float:

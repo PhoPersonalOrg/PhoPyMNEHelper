@@ -180,7 +180,7 @@ class ThetaDeltaSleepIntrusionComputation(SpecificComputationBase):
         m = (freqs >= lo) & (freqs <= hi)
         if not np.any(m):
             return float("nan")
-        return float(np.trapz(psd_1d[m], freqs[m]))
+        return float(np.trapezoid(psd_1d[m], freqs[m]))
 
 
     @classmethod
