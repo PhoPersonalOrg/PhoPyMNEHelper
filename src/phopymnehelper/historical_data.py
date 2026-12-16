@@ -69,7 +69,11 @@ class HistoricalData:
                 if not a_dir.exists():
                     continue
                 matcher = a_dir.rglob if recursive else a_dir.glob
+                n_seen = 0
                 for candidate in matcher(f"*{ext}"):
+                    n_seen += 1
+                    if n_seen % 40 == 0:
+                        time.sleep(0)
                     if not candidate.is_file():
                         continue
                     try:
