@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+import sqlite3
 from pathlib import Path
 from typing import Optional
 
@@ -12,6 +13,10 @@ import polars as pl
 from phopylslhelper.datetime_helpers import DISPLAY_TIMEZONE
 
 logger = logging.getLogger(__name__)
+
+IOGRAPH_SQLITE_FILENAME = "iograph_mouse.sqlite"
+_MASTER_COLUMNS = ["session_index", "sample_time", "time", "x", "y", "source_file_name", "parsed_filename_dt_start", "parsed_filename_dt_end"]
+_SQLITE_MERGE_TOLERANCE_NS = 1_000_000
 
 _IOGRAPH_FILENAME_ABSOLUTE_RE = re.compile(
     r"(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2})_(\d+(?:\.\d+)?)h",
@@ -57,6 +62,10 @@ class IOGraphProcessor:
     def from_directory(cls, directory: Path, *, recursive: bool = False, drop_na_coords: bool = True) -> "IOGraphProcessor":
         file_table_df, _ = cls.scan_csv_directory(directory, output_csv=None, recursive=recursive)
         master_df, _ = cls.build_master_df(file_table_df, output_csv=None, drop_na_coords=drop_na_coords)
+        sqlite_path = Path(directory) / IOGRAPH_SQLITE_FILENAME
+        if sqlite_path.is_file():
+            sqlite_master = cls.read_sqlite_master(sqlite_path, drop_na_coords=drop_na_coords)
+            master_df = cls._merge_sqlite_master(master_df, sqlite_master)
         return cls(
             directory=directory,
             file_table_df=file_table_df,
@@ -64,6 +73,147 @@ class IOGraphProcessor:
             recursive=recursive,
             drop_na_coords=drop_na_coords,
         )
+
+
+    @classmethod
+    def from_sqlite(cls, path: Path, *, drop_na_coords: bool = True) -> "IOGraphProcessor":
+        path = Path(path)
+        master_df = cls.read_sqlite_master(path, drop_na_coords=drop_na_coords)
+        return cls(directory=path.parent, master_df=master_df, drop_na_coords=drop_na_coords)
+
+
+    @classmethod
+    def read_sqlite_master(cls, path: Path, *, t_start_us: Optional[int] = None, t_end_us: Optional[int] = None, drop_na_coords: bool = True) -> pd.DataFrame:
+        """Read ``iograph_mouse.sqlite`` into the CSV master frame. ``sample_time`` is naive local wall time."""
+        path = Path(path)
+        if not path.is_file():
+            return cls._empty_master_df()
+        where_sql, params = cls._sqlite_bounds_clause(t_start_us=t_start_us, t_end_us=t_end_us, drop_na_coords=drop_na_coords)
+        sql = (
+            "SELECT samples.session_id, samples.t_wall_us, samples.t_mono_us, samples.x, samples.y, "
+            "sessions.started_at_us, sessions.ended_at_us "
+            "FROM samples JOIN sessions ON sessions.session_id = samples.session_id"
+            f"{where_sql} ORDER BY samples.t_wall_us ASC, samples.rowid ASC"
+        )
+        conn = cls._connect_sqlite_readonly(path)
+        try:
+            frame = pd.read_sql_query(sql, conn, params=params)
+        finally:
+            conn.close()
+        if frame.empty:
+            return cls._empty_master_df()
+        sample_time = cls._wall_us_to_local_naive(frame["t_wall_us"])
+        sample_min = frame.groupby("session_id")["t_wall_us"].transform("min")
+        sample_max = frame.groupby("session_id")["t_wall_us"].transform("max")
+        started = pd.to_numeric(frame["started_at_us"], errors="coerce")
+        ended = pd.to_numeric(frame["ended_at_us"], errors="coerce")
+        start_us = started.where(started.notna() & (started > 0), sample_min)
+        end_us = ended.where(ended.notna() & (ended > 0), sample_max)
+        source_name = path.name
+        return pd.DataFrame(
+            {
+                "session_index": pd.to_numeric(frame["session_id"], errors="coerce").fillna(0).astype("int64"),
+                "sample_time": sample_time,
+                "time": (pd.to_numeric(frame["t_mono_us"], errors="coerce").fillna(0).astype("int64") // 1000),
+                "x": pd.to_numeric(frame["x"], errors="coerce"),
+                "y": pd.to_numeric(frame["y"], errors="coerce"),
+                "source_file_name": frame["session_id"].map(lambda session_id: f"{source_name}#session_{int(session_id)}"),
+                "parsed_filename_dt_start": cls._wall_us_to_local_naive(start_us),
+                "parsed_filename_dt_end": cls._wall_us_to_local_naive(end_us),
+            }
+        )
+
+
+    @classmethod
+    def sqlite_detail_df(cls, path: Path, *, t_start_us: Optional[int] = None, t_end_us: Optional[int] = None) -> pd.DataFrame:
+        """Read coordinate samples as ``t,x,y`` with ``t`` in true Unix seconds."""
+        path = Path(path)
+        empty = pd.DataFrame(columns=["t", "x", "y"])
+        if not path.is_file():
+            return cls.ensure_kinematics_on_detail_df(empty)
+        where_sql, params = cls._sqlite_bounds_clause(t_start_us=t_start_us, t_end_us=t_end_us, drop_na_coords=True)
+        sql = f"SELECT samples.t_wall_us, samples.x, samples.y FROM samples{where_sql} ORDER BY samples.t_wall_us ASC, samples.rowid ASC"
+        conn = cls._connect_sqlite_readonly(path)
+        try:
+            frame = pd.read_sql_query(sql, conn, params=params)
+        finally:
+            conn.close()
+        if frame.empty:
+            return cls.ensure_kinematics_on_detail_df(empty)
+        detail = pd.DataFrame(
+            {
+                "t": pd.to_numeric(frame["t_wall_us"], errors="coerce").to_numpy(dtype=float) / 1_000_000.0,
+                "x": pd.to_numeric(frame["x"], errors="coerce").to_numpy(dtype=float),
+                "y": pd.to_numeric(frame["y"], errors="coerce").to_numpy(dtype=float),
+            }
+        )
+        return cls.ensure_kinematics_on_detail_df(detail)
+
+
+    @classmethod
+    def _empty_master_df(cls) -> pd.DataFrame:
+        return pd.DataFrame(columns=_MASTER_COLUMNS)
+
+
+    @classmethod
+    def _connect_sqlite_readonly(cls, path: Path) -> sqlite3.Connection:
+        resolved = Path(path).resolve()
+        conn = sqlite3.connect(f"{resolved.as_uri()}?mode=ro", uri=True)
+        conn.execute("PRAGMA query_only = ON")
+        return conn
+
+
+    @classmethod
+    def _sqlite_bounds_clause(cls, *, t_start_us: Optional[int], t_end_us: Optional[int], drop_na_coords: bool) -> tuple[str, list]:
+        where: list[str] = []
+        params: list[int] = []
+        if drop_na_coords:
+            where.append("samples.x IS NOT NULL AND samples.y IS NOT NULL")
+        if t_start_us is not None:
+            where.append("samples.t_wall_us >= ?")
+            params.append(int(t_start_us))
+        if t_end_us is not None:
+            where.append("samples.t_wall_us < ?")
+            params.append(int(t_end_us))
+        if not where:
+            return "", params
+        return " WHERE " + " AND ".join(where), params
+
+
+    @classmethod
+    def _wall_us_to_local_naive(cls, wall_us: pd.Series) -> pd.Series:
+        numeric = pd.to_numeric(wall_us, errors="coerce")
+        utc = pd.to_datetime(numeric, unit="us", utc=True)
+        return pd.Series(utc.dt.tz_convert(DISPLAY_TIMEZONE).dt.tz_localize(None), index=getattr(wall_us, "index", None))
+
+
+    @classmethod
+    def _merge_sqlite_master(cls, csv_master: pd.DataFrame, sqlite_master: pd.DataFrame) -> pd.DataFrame:
+        """Keep SQLite samples and drop CSV samples within 1 ms of a SQLite ``sample_time``."""
+        if sqlite_master is None or len(sqlite_master) == 0:
+            return csv_master
+        sqlite_master = sqlite_master.copy()
+        if csv_master is None or len(csv_master) == 0:
+            return sqlite_master.reset_index(drop=True)
+        csv_ids = pd.to_numeric(csv_master["session_index"], errors="coerce")
+        csv_max = csv_ids.max()
+        offset = int(csv_max) + 1 if pd.notna(csv_max) else 0
+        sqlite_master["session_index"] = pd.to_numeric(sqlite_master["session_index"], errors="coerce").fillna(0).astype("int64") + int(offset)
+        sqlite_ns = pd.to_datetime(sqlite_master["sample_time"]).astype("int64").to_numpy(dtype=np.float64, na_value=np.nan)
+        csv_ns = pd.to_datetime(csv_master["sample_time"]).astype("int64").to_numpy(dtype=np.float64, na_value=np.nan)
+        sorted_ns = np.sort(sqlite_ns[np.isfinite(sqlite_ns)])
+        if sorted_ns.size == 0:
+            merged = pd.concat([sqlite_master, csv_master], ignore_index=True)
+            return merged.sort_values("sample_time", kind="stable").reset_index(drop=True)
+        idx = np.searchsorted(sorted_ns, np.nan_to_num(csv_ns, nan=0.0))
+        left = np.clip(idx - 1, 0, len(sorted_ns) - 1)
+        right = np.clip(idx, 0, len(sorted_ns) - 1)
+        nearest = np.minimum(np.abs(csv_ns - sorted_ns[left]), np.abs(csv_ns - sorted_ns[right]))
+        within = np.isfinite(csv_ns) & (nearest <= _SQLITE_MERGE_TOLERANCE_NS)
+        kept_csv = csv_master.loc[~within]
+        merged = pd.concat([sqlite_master, kept_csv], ignore_index=True)
+        return merged.sort_values("sample_time", kind="stable").reset_index(drop=True)
+
 
     @property
     def detail_df(self) -> pd.DataFrame:
@@ -630,4 +780,4 @@ class IOGraphProcessor:
 
 
 
-__all__ = ["IOGraphProcessor"]
+__all__ = ["IOGRAPH_SQLITE_FILENAME", "IOGraphProcessor"]
