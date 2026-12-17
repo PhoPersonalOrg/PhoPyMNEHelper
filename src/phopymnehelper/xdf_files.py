@@ -23,13 +23,19 @@ from phopymnehelper.helpers.dataframe_accessor_helpers import CommonDataFrameAcc
 logger = logging.getLogger(__name__)
 
 
+# Official Emotiv EPOC X Motion (Android / Cortex): quaternion + accel + mag (no gyro).
+MOTION_CHANNELS_EPOCX = ['Q0', 'Q1', 'Q2', 'Q3', 'AccX', 'AccY', 'AccZ', 'MagX', 'MagY', 'MagZ']
+# Legacy CyKit-style Acc+Gyro recordings still seen in older XDFs.
+MOTION_CHANNELS_LEGACY_GYRO = ['AccX', 'AccY', 'AccZ', 'GyroX', 'GyroY', 'GyroZ']
+
 modality_channels_dict = {'EEG': ['AF3', 'F7', 'F3', 'FC5', 'T7', 'P7', 'O1', 'O2', 'P8', 'T8', 'FC6', 'F4', 'F8', 'AF4'],
-                        'MOTION': ['AccX', 'AccY', 'AccZ', 'GyroX', 'GyroY', 'GyroZ'],
+                        'MOTION': list(MOTION_CHANNELS_EPOCX),
+                        'MOTION_LEGACY_GYRO': list(MOTION_CHANNELS_LEGACY_GYRO),
                         'GENERIC': ['AF3', 'F7', 'F3', 'FC5', 'T7', 'P7', 'O1', 'O2', 'P8', 'T8', 'FC6', 'F4', 'F8', 'AF4'],
                         'LOG': ['msg'],
 }
 
-modality_sfreq_dict = {'EEG': 128, 'MOTION': 16,
+modality_sfreq_dict = {'EEG': 128, 'MOTION': 32,  # Cortex MEMS rates are 0/32/64/128; 32 is the common default
                         'GENERIC': 128, 'LOG': -1,
 }
 
@@ -266,7 +272,7 @@ class LabRecorderXDF:
 
 
     """
-    lab_recorder_to_mne_to_type_dict = {'EEG':'eeg', 'ACC':'eeg', 'GYRO':'eeg', 'RAW': 'eeg'} # 'RAW' for eeg quality
+    lab_recorder_to_mne_to_type_dict = {'EEG': 'eeg', 'ACC': 'eeg', 'GYRO': 'eeg', 'QUAT': 'misc', 'MAG': 'misc', 'CQ': 'misc', 'RAW': 'eeg'} # 'RAW' / 'CQ' for eeg quality
     stream_name_to_modality_dict = {'Epoc X': DataModalityType.EEG, 'Epoc X Motion':DataModalityType.MOTION, 'Epoc X eQuality': None, 'TextLogger': DataModalityType.PHO_LOG_TO_LSL, 'EventBoard': DataModalityType.PHO_LOG_TO_LSL, 'WhisperLiveLogger': DataModalityType.PHO_LOG_TO_LSL}
 
 
@@ -354,12 +360,24 @@ class LabRecorderXDF:
 
     @classmethod
     def _is_motion_stream(cls, stream_type: str, stream_name: str) -> bool:
-        return (stream_type.upper() in ['SIGNAL', 'RAW']) and ('Motion' in stream_name)
+        """True for Emotiv Motion LSL/XDF streams (Signal/Raw/Motion or Flutter Accelerometer type)."""
+        t = (stream_type or '').upper()
+        name = stream_name or ''
+        if t in ('MOTION', 'IMU'):
+            return True
+        if 'motion' not in name.lower():
+            return False
+        return t in ('SIGNAL', 'RAW', 'ACCELEROMETER', 'MOTION', 'QUAT', 'ACC', 'MAG')
 
 
     @classmethod
     def _is_eeg_quality_stream(cls, stream_type: str, stream_name: str) -> bool:
-        return (stream_type.upper() in ['RAW']) and (' eQuality' in stream_name)
+        """True for Emotiv eQuality / CQ LSL/XDF streams (`type='CQ'` in modern emotiv-lsl, `type='Raw'` in legacy)."""
+        t = (stream_type or '').upper()
+        name = stream_name or ''
+        if t in ('CQ', 'QUALITY', 'EEG_QUALITY'):
+            return True
+        return (t in ('RAW', 'SIGNAL')) and ('equality' in name.lower())
 
 
     @classmethod
@@ -373,21 +391,99 @@ class LabRecorderXDF:
 
 
     @classmethod
+    def _is_interaction_stream(cls, stream_type: str, stream_name: str) -> bool:
+        """continuous_video_recorder ``InteractionEvents`` (type ``Events``, string samples)."""
+        name = str(stream_name or "")
+        stype = str(stream_type or "").upper()
+        if name == "InteractionEvents":
+            return True
+        return stype == "EVENTS" and "interaction" in name.lower()
+
+
+    @classmethod
     def _is_iograph_stream(cls, stream_type: str, stream_name: str) -> bool:
         return stream_type.upper() == 'POSITION' and stream_name == 'IOGraph_Mouse'
 
 
     @classmethod
+    def _motion_channel_names_for_count(cls, n_columns: int) -> List[str]:
+        """Pick Motion labels from sample width: 10-ch Q/Acc/Mag (official) or 6-ch Acc/Gyro (legacy)."""
+        if n_columns >= 10:
+            return list(MOTION_CHANNELS_EPOCX)
+        if n_columns == 6:
+            return list(MOTION_CHANNELS_LEGACY_GYRO)
+        if n_columns == 3:
+            return ['AccX', 'AccY', 'AccZ']
+        if n_columns > 0:
+            base = list(MOTION_CHANNELS_EPOCX)
+            if n_columns <= len(base):
+                return base[:n_columns]
+            return base + [f'Channel_{i}' for i in range(len(base), n_columns)]
+        return list(MOTION_CHANNELS_EPOCX)
+
+
+    @classmethod
     def _get_channel_names_for_stream(cls, stream_type: str, stream_name: str, n_columns: int) -> List[str]:
         if cls._is_motion_stream(stream_type, stream_name):
-            return modality_channels_dict['MOTION']
+            return cls._motion_channel_names_for_count(int(n_columns))
         if cls._is_eeg_quality_stream(stream_type, stream_name) or cls._is_eeg_stream(stream_type, stream_name):
-            return modality_channels_dict['EEG']
+            names = list(modality_channels_dict['EEG'])
+            if n_columns > 0 and n_columns != len(names):
+                if n_columns < len(names):
+                    return names[:n_columns]
+                return names + [f'Channel_{i}' for i in range(len(names), n_columns)]
+            return names
         if cls._is_log_stream(stream_type, stream_name):
             return modality_channels_dict['LOG']
+        if cls._is_interaction_stream(stream_type, stream_name):
+            labels = ["summary", "metadata"]
+            n = int(n_columns)
+            if n <= 0:
+                return ["summary"]
+            if n <= len(labels):
+                return labels[:n]
+            return labels + [f"Channel_{i}" for i in range(len(labels), n)]
         if cls._is_iograph_stream(stream_type, stream_name):
             return ['x', 'y']
         return [f'Channel_{i}' for i in range(n_columns)]
+
+
+    @classmethod
+    def extract_channel_labels_from_stream_info(cls, stream_info: Dict, stream_type: str, stream_name: str, n_columns: int) -> List[str]:
+        """Extract LSL channel `<label>` names from `stream_info['desc']` when valid, else fallback."""
+        fallback = cls._get_channel_names_for_stream(stream_type, stream_name, n_columns)
+        if not isinstance(stream_info, dict) or n_columns <= 0:
+            return fallback
+        try:
+            desc_list = stream_info.get('desc') or []
+            desc0 = desc_list[0] if len(desc_list) > 0 and isinstance(desc_list[0], dict) else {}
+            ch_blocks = desc0.get('channels') or []
+            ch0 = ch_blocks[0] if len(ch_blocks) > 0 and isinstance(ch_blocks[0], dict) else {}
+            raw_channels = ch0.get('channel') or []
+            labels: List[str] = []
+            for ch_entry in raw_channels:
+                if not isinstance(ch_entry, dict):
+                    continue
+                lab = unwrap_single_element_listlike_if_needed(ch_entry.get('label'))
+                if lab is not None and str(lab).strip():
+                    labels.append(str(lab).strip())
+            ## END for ch_entry in raw_channels...
+
+            if len(labels) != int(n_columns):
+                return fallback
+            eeg_set = set(modality_channels_dict['EEG'])
+            if cls._is_eeg_quality_stream(stream_type, stream_name):
+                stripped = [lab[1:] if lab.startswith('q') and lab[1:] in eeg_set else lab for lab in labels]
+                return stripped if all(lab in eeg_set for lab in stripped) else fallback
+            if cls._is_motion_stream(stream_type, stream_name):
+                known_motion = {m.lower(): m for m in [*MOTION_CHANNELS_EPOCX, *MOTION_CHANNELS_LEGACY_GYRO]}
+                mapped = [known_motion.get(lab.lower()) for lab in labels]
+                return [m for m in mapped if m is not None] if all(m is not None for m in mapped) else fallback
+            if cls._is_eeg_stream(stream_type, stream_name):
+                return labels if all(lab in eeg_set for lab in labels) else fallback
+            return labels
+        except Exception:
+            return fallback
 
 
     # --------------------------------------------------------------------- #
@@ -593,11 +689,12 @@ class LabRecorderXDF:
         Which generally really slow things down.
         """
         # debug_print = kwargs.pop('debug_print', False)
-        streams, header = pyxdf.load_xdf(a_xdf_file, synchronize_clocks=True, handle_clock_resets=True, dejitter_timestamps=False, verbose=debug_print) ## disabled sync since it wasn't working anyway
+        from phopymnehelper.xdf_load import load_xdf_resilient
+        streams, header = load_xdf_resilient(a_xdf_file, synchronize_clocks=True, handle_clock_resets=True, dejitter_timestamps=False, verbose=bool(debug_print))
         return cls._init_basic_from_pyxdf_payload(a_xdf_file=a_xdf_file, streams=streams, header=header, skipped_stream_names=skipped_stream_names, **kwargs)
 
 
-    def perform_process_xdf_streams(self, debug_print: bool=True):
+    def perform_process_xdf_streams(self, debug_print: bool = True, build_timestamp_dfs: bool = True):
         """ processes the loaded streams without loading the entire data from file.
 
         Per-stream detail is emitted at logging DEBUG for this module (`phopymnehelper.xdf_files`);
@@ -675,40 +772,39 @@ class LabRecorderXDF:
                 stream_timestamps = np.asarray(stream.get('time_stamps', []), dtype=float).copy()
                 stream_clock_times = np.asarray(stream.get('clock_times', []), dtype=float).copy()
 
-                logger.debug('\tstream_timestamps: %s', stream_timestamps.tolist())
-                logger.debug('\tstream_clock_times: %s', stream_clock_times.tolist())
+                if logger.isEnabledFor(logging.DEBUG):
+                    logger.debug('\tstream_timestamps: %s', stream_timestamps.tolist())
+                    logger.debug('\tstream_clock_times: %s', stream_clock_times.tolist())
 
-                zeroed_stream_timestamps = deepcopy(stream_timestamps)
-                zeroed_stream_clock_times = deepcopy(stream_clock_times)
+                if build_timestamp_dfs:
+                    zeroed_stream_timestamps = stream_timestamps.copy()
+                    zeroed_stream_clock_times = stream_clock_times.copy()
 
-                if len(zeroed_stream_timestamps) > 0:
-                    assert stream_info_dict.get('stream_start_lsl_local_offset_seconds', None) is not None
-                    # zeroed_stream_timestamps = zeroed_stream_timestamps - zeroed_stream_timestamps[0] ## subtract out the first timestamp
-                    zeroed_stream_timestamps = zeroed_stream_timestamps - stream_info_dict['stream_start_lsl_local_offset_seconds']
-                if len(zeroed_stream_clock_times) > 0:
-                    zeroed_stream_clock_times = zeroed_stream_clock_times - zeroed_stream_clock_times[0] ## subtract out the first timestamp
-                
-                zeroed_stream_timestamps_dt = np.array([pd.Timedelta(seconds=v) for v in zeroed_stream_timestamps]) ## convert to timedelta (for no reason)
-                # stream_datetimes = np.array([stream_info_dict.get('recording_start_datetime', file_datetime) + pd.Timedelta(seconds=v) for v in zeroed_stream_timestamps]) ## List[datetime]
-                assert stream_info_dict.get('stream_start_datetime', None) is not None
-                stream_datetimes = np.array([stream_info_dict.get('stream_start_datetime', self.file_datetime) + pd.Timedelta(seconds=v) for v in zeroed_stream_timestamps]) ## compatibility
+                    if len(zeroed_stream_timestamps) > 0:
+                        _lsl_offset = stream_info_dict.get('stream_start_lsl_local_offset_seconds', None)
+                        if _lsl_offset is None:
+                            raise ValueError(f'stream "{name}" missing stream_start_lsl_local_offset_seconds; cannot zero timestamps')
+                        zeroed_stream_timestamps = zeroed_stream_timestamps - _lsl_offset
+                    if len(zeroed_stream_clock_times) > 0:
+                        zeroed_stream_clock_times = zeroed_stream_clock_times - zeroed_stream_clock_times[0]
 
-                ## OUTPUTS: stream_datetimes
+                    zeroed_stream_timestamps_dt = pd.to_timedelta(zeroed_stream_timestamps, unit='s')
+                    _stream_start_dt = stream_info_dict.get('stream_start_datetime', None) or getattr(self, 'file_datetime', None)
+                    if _stream_start_dt is None:
+                        raise ValueError(f'stream "{name}" missing stream_start_datetime and LabRecorderXDF.file_datetime; cannot build timestamps')
+                    start_ts = pd.Timestamp(_stream_start_dt)
+                    stream_datetimes = start_ts + zeroed_stream_timestamps_dt
 
-                ## post-zeroed:
-                logger.debug('\tpost-zeroed stream_timestamps: %s', stream_timestamps.tolist())
-                logger.debug('\tpost-zeroed stream_clock_times: %s', stream_clock_times.tolist())
+                    if logger.isEnabledFor(logging.DEBUG):
+                        logger.debug('\tpost-zeroed stream_timestamps: %s', stream_timestamps.tolist())
+                        logger.debug('\tpost-zeroed stream_clock_times: %s', stream_clock_times.tolist())
 
-                ## STREAM OUTPUTS: stream_timestamps, stream_clock_times, zeroed_stream_timestamps, zeroed_stream_clock_times, zeroed_stream_timestamps_dt, stream_datetimes
-                # a_raw_df: pd.DataFrame = pd.DataFrame(dict(onset=zeroed_stream_timestamps, onset_dt=zeroed_stream_timestamps_dt, duration=([0.0] * len(zeroed_stream_timestamps_dt)), description=logger_strings))
-                # all_annotations.append(a_raw_df)
-
-                ## UPDATE: `streams_timestamp_dfs`
-                streams_timestamp_dfs[name] = pd.DataFrame(dict(stream_timestamps=stream_timestamps,
-                    zeroed_stream_timestamps=zeroed_stream_timestamps, zeroed_stream_timestamps_dt=zeroed_stream_timestamps_dt,
-                    # stream_clock_times=stream_clock_times,  zeroed_stream_clock_times=zeroed_stream_clock_times,
-                    stream_datetimes = stream_datetimes,
-                ))
+                    streams_timestamp_dfs[name] = pd.DataFrame(dict(
+                        stream_timestamps=stream_timestamps,
+                        zeroed_stream_timestamps=zeroed_stream_timestamps,
+                        zeroed_stream_timestamps_dt=zeroed_stream_timestamps_dt,
+                        stream_datetimes=stream_datetimes,
+                    ))
 
                 # ## In lightweight mode, only collect bare stream metadata and skip heavy data processing:
                 # if not should_load_full_file_data:
@@ -751,7 +847,7 @@ class LabRecorderXDF:
         return stream_infos, streams_timestamp_dfs
 
 
-    def perform_load_xdf_streams(self, should_load_full_file_data: bool=True, debug_print: bool=True):
+    def perform_load_xdf_streams(self, should_load_full_file_data: bool = True, debug_print: bool = True, build_timestamp_dfs: bool = True, lazy_non_eeg_raws: bool = False):
         """ processes the loaded streams
         Updates:
             self.datasets, self.datasets_dict
@@ -835,48 +931,37 @@ class LabRecorderXDF:
                     stream_approx_dur_sec: float = (stream_last_timestamp - stream_first_timestamp).total_seconds()
                     logger.debug('\tstream_approx_dur_sec: %s', stream_approx_dur_sec)
 
-                    stream_timestamps = np.asarray(stream.get('time_stamps', []), dtype=float).copy()
-                    stream_clock_times = np.asarray(stream.get('clock_times', []), dtype=float).copy()
+                    stream_timestamps = np.asarray(stream.get('time_stamps', []), dtype=float)
+                    if logger.isEnabledFor(logging.DEBUG):
+                        stream_clock_times = np.asarray(stream.get('clock_times', []), dtype=float)
+                        logger.debug('\tstream_timestamps: %s', stream_timestamps.tolist())
+                        logger.debug('\tstream_clock_times: %s', stream_clock_times.tolist())
 
-                    logger.debug('\tstream_timestamps: %s', stream_timestamps.tolist())
-                    logger.debug('\tstream_clock_times: %s', stream_clock_times.tolist())
+                    zeroed_stream_timestamps = stream_timestamps - stream_info_dict['stream_start_lsl_local_offset_seconds'] if (len(stream_timestamps) > 0 and stream_info_dict.get('stream_start_lsl_local_offset_seconds', None) is not None) else stream_timestamps.copy()
 
-                    zeroed_stream_timestamps = deepcopy(stream_timestamps)
-                    zeroed_stream_clock_times = deepcopy(stream_clock_times)
+                    if build_timestamp_dfs or (fs == 0):
+                        _stream_start_dt = stream_info_dict.get('stream_start_datetime', None)
+                        if _stream_start_dt is None:
+                            _stream_start_dt = getattr(self, 'file_datetime', None)
+                        if _stream_start_dt is None:
+                            raise ValueError(f'stream "{name}" missing stream_start_datetime and LabRecorderXDF.file_datetime; cannot build timestamps')
+                        zeroed_stream_timestamps_dt = pd.to_timedelta(zeroed_stream_timestamps, unit='s')
+                        start_ts = pd.Timestamp(_stream_start_dt)
+                        stream_datetimes = start_ts + zeroed_stream_timestamps_dt
+                        if build_timestamp_dfs:
+                            streams_timestamp_dfs[name] = pd.DataFrame(dict(
+                                stream_timestamps=stream_timestamps.copy(),
+                                zeroed_stream_timestamps=zeroed_stream_timestamps,
+                                zeroed_stream_timestamps_dt=zeroed_stream_timestamps_dt,
+                                stream_datetimes=stream_datetimes,
+                            ))
 
-                    if len(zeroed_stream_timestamps) > 0:
-                        assert stream_info_dict.get('stream_start_lsl_local_offset_seconds', None) is not None
-                        # zeroed_stream_timestamps = zeroed_stream_timestamps - zeroed_stream_timestamps[0] ## subtract out the first timestamp
-                        zeroed_stream_timestamps = zeroed_stream_timestamps - stream_info_dict['stream_start_lsl_local_offset_seconds']
-                    if len(zeroed_stream_clock_times) > 0:
-                        zeroed_stream_clock_times = zeroed_stream_clock_times - zeroed_stream_clock_times[0] ## subtract out the first timestamp
-
-                    zeroed_stream_timestamps_dt = np.array([pd.Timedelta(seconds=v) for v in zeroed_stream_timestamps]) ## convert to timedelta (for no reason)
-                    # stream_datetimes = np.array([stream_info_dict.get('recording_start_datetime', file_datetime) + pd.Timedelta(seconds=v) for v in zeroed_stream_timestamps]) ## List[datetime]
-                    assert stream_info_dict.get('stream_start_datetime', None) is not None
-                    stream_datetimes = np.array([stream_info_dict.get('stream_start_datetime', self.file_datetime) + pd.Timedelta(seconds=v) for v in zeroed_stream_timestamps]) ## compatibility
-
-                    ## OUTPUTS: stream_datetimes
-
-                    ## post-zeroed:
-                    logger.debug('\tpost-zeroed stream_timestamps: %s', stream_timestamps.tolist())
-                    logger.debug('\tpost-zeroed stream_clock_times: %s', stream_clock_times.tolist())
-
-                    ## STREAM OUTPUTS: stream_timestamps, stream_clock_times, zeroed_stream_timestamps, zeroed_stream_clock_times, zeroed_stream_timestamps_dt, stream_datetimes
-                    # a_raw_df: pd.DataFrame = pd.DataFrame(dict(onset=zeroed_stream_timestamps, onset_dt=zeroed_stream_timestamps_dt, duration=([0.0] * len(zeroed_stream_timestamps_dt)), description=logger_strings))
-                    # all_annotations.append(a_raw_df)
-
-                    ## UPDATE: `streams_timestamp_dfs`
-                    streams_timestamp_dfs[name] = pd.DataFrame(dict(stream_timestamps=stream_timestamps,
-                        zeroed_stream_timestamps=zeroed_stream_timestamps, zeroed_stream_timestamps_dt=zeroed_stream_timestamps_dt,
-                        # stream_clock_times=stream_clock_times,  zeroed_stream_clock_times=zeroed_stream_clock_times,
-                        stream_datetimes = stream_datetimes,
-                    ))
-
-
-                    # ## In lightweight mode, only collect bare stream metadata and skip heavy data processing:
-                    # if not should_load_full_file_data:
-                    #     continue
+                    _stream_type = str(stream_info_dict.get('type', '') or '')
+                    if self._is_iograph_stream(_stream_type, name):
+                        # Irregular continuous Position (x/y); timeline builds detailed_df via pyxdf.
+                        # Do not coerce multi-channel float samples into MNE Annotation descriptions.
+                        logger.debug('skipping MNE Annotations/RawArray for IOGraph stream "%s" (handled as continuous x/y detail)', name)
+                        continue
 
                     if (fs == 0):  
                         # irregular event streams
@@ -888,23 +973,16 @@ class LabRecorderXDF:
                         ## check
                         assert ((stream_info_dict['created_at_dt'] - self.file_datetime).total_seconds() < (90.0 * 60.0)) # should be less than 10 seconds between the file start and the logging stream (usually...)
 
-                        # a_raw_df: pd.DataFrame = pd.DataFrame(dict(onset=zeroed_stream_timestamps, onset_dt=zeroed_stream_timestamps_dt, converted_dt=converted_dt, duration=([0.0] * len(zeroed_stream_timestamps_dt)), description=logger_strings))
-                        a_raw_df: pd.DataFrame = pd.DataFrame(dict(onset=stream_datetimes, duration=([0.0] * len(zeroed_stream_timestamps_dt)), description=logger_strings))
+                        a_raw_df: pd.DataFrame = pd.DataFrame(dict(onset=stream_datetimes, duration=([0.0] * len(zeroed_stream_timestamps)), description=logger_strings))
                         all_annotations_dfs.append(a_raw_df)
 
-                        #TODO 2026-03-02 18:00: - [ ] See if the local import of MNE fixes this tz=UTC != tz=UTC issue:
                         from datetime import timezone
 
-                        # If it might be zoneinfo/pytz/other UTC:
                         orig_time = stream_info_dict['stream_start_datetime']
                         if orig_time is not None and orig_time.tzinfo is not None:
                             orig_time = orig_time.astimezone(timezone.utc)
-                        # raw = mne.Annotations(..., orig_time=orig_time)
 
-                        ## In lightweight mode, only collect bare stream metadata and skip heavy data processing:
-                        raw = mne.Annotations(onset=zeroed_stream_timestamps, duration=([0.0] * len(zeroed_stream_timestamps)), description=logger_strings, orig_time=orig_time) ## set orig_time=None # #TODO 2026-03-02 17:33: - [ ] this is raising and aborting the whole function (just one stream, the 'TextLogger_Markers' stream
-                        ## #TODO 2026-03-02 17:44: - [ ] stream_info_dict['stream_start_datetime']: `datetime.datetime(2026, 3, 1, 2, 9, 18, tzinfo=<UTC>)` is the problem, it's raising "ValueError: Date must be datetime object in UTC: datetime.datetime(2026, 3, 1, 2, 9, 18, tzinfo=<UTC>)"
-                        ## UPDATE `raws` and `raws_dict` with the new raw object:
+                        raw = mne.Annotations(onset=zeroed_stream_timestamps, duration=([0.0] * len(zeroed_stream_timestamps)), description=logger_strings, orig_time=orig_time)
                         self.datasets.append(raw)
                         all_annotations_objs.append(raw)
 
@@ -912,37 +990,36 @@ class LabRecorderXDF:
                             self.datasets_dict[a_modality].append(raw)
 
                     else:
+                        is_eeg_modality = (a_modality == DataModalityType.EEG.value) or (str(stream_info_dict.get('type', '')).upper() == 'EEG')
+                        if lazy_non_eeg_raws and (not is_eeg_modality):
+                            continue
                         ## fixed sampling rate streams:
                         _channels_dict = benedict(stream['info']['desc'][0]['channels'][0])
                         channels_df: pd.DataFrame = pd.DataFrame.from_records([{k:v[0] for k, v in ch_v.items()} for ch_v in _channels_dict.flatten()['channel']])
-                        data = np.array(stream['time_series']).T
-                        if (stream_info_dict['type'] == 'EEG'):
-                            pass
-                        # ch_names = [f"{name}_{i}" for i in range(data.shape[0])]
-                        # ch_types = ["eeg"] * data.shape[0]  # adjust depending on stream type
+                        data = np.asarray(stream['time_series'], dtype=np.float64).T.copy()
                         ch_names = channels_df['label'].to_list()
-                        ch_types = [self.lab_recorder_to_mne_to_type_dict[v] for v in channels_df['type']]
+                        raw_types = channels_df['type'].to_list() if 'type' in channels_df.columns else ['RAW'] * len(ch_names)
+                        ch_types = [self.lab_recorder_to_mne_to_type_dict.get(str(v).upper(), 'misc') for v in raw_types]
                         
                         info = mne.create_info(ch_names=ch_names, sfreq=fs, ch_types=ch_types)
                         info = info.set_meas_date(self.file_datetime)
                         info['description'] = self.xdf_file_path.as_posix()
-                        info['device_info'] = {'type':'USB', 'model':'EpocX', 'serial': '', 'site':'pho', 'stream_info': {}} # #TODO 2025-09-22 08:51: - [ ] Add Hostname<USB> or Hostname<BLE>
-                        # info['temp']
-                        ## add in the 'stream_info' properties:
+                        info['device_info'] = {'type':'USB', 'model':'EpocX', 'serial': '', 'site':'pho', 'stream_info': {}}
                         info['device_info']['stream_info'] = {}
                         for k, v in stream_info_dict.items():
                             info['device_info']['stream_info'][k] = deepcopy(v)
+                        ## END for k, v in stream_info_dict.items()...
 
-                        raw = mne.io.RawArray(data, info) ## also have , first_samp=0
+                        raw = mne.io.RawArray(data, info)
 
-                        ## UPDATE `raws` and `raws_dict` with the new raw object:
                         self.datasets.append(raw)
                         if a_modality is not None:
                             self.datasets_dict[a_modality].append(raw)
 
             except Exception as e:
                 _failed_stream_name = name or (stream.get('info', {}).get('name') or ['<unknown>'])[0]
-                logger.error('stream "%s" failed with error: %s. Continuing with the remainder of xdf_streams...', _failed_stream_name, e)
+                _err_msg = str(e).strip() or repr(e)
+                logger.error('stream "%s" failed with error: %s. Continuing with the remainder of xdf_streams...', _failed_stream_name, _err_msg, exc_info=True)
                 continue
 
             # raise e
@@ -961,7 +1038,9 @@ class LabRecorderXDF:
         else:
             earliest_stream_start_datetime = None
             if should_load_full_file_data:
-                raise ValueError(f'we need the stream start custom metadata unless in `(should_load_full_file_data==False)` mode.')
+                if getattr(self, 'file_datetime', None) is None:
+                    raise ValueError(f'we need the stream start custom metadata (or an XDF header datetime) unless in `(should_load_full_file_data==False)` mode.')
+                logger.warning('XDF has no phopylslhelper stream start metadata; falling back to XDF header datetime %s (second-level precision).', self.file_datetime)
             # assert (not should_load_full_file_data), f"we need this unless in `(should_load_full_file_data==False)` mode."
 
         if ('stream_start_lsl_local_offset_seconds' in stream_infos.columns) and (earliest_stream_start_datetime is not None):
@@ -987,7 +1066,7 @@ class LabRecorderXDF:
 
 
     @classmethod
-    def init_from_lab_recorder_xdf_file(cls, a_xdf_file: Path, should_load_full_file_data: bool=True, debug_print: bool=False, skipped_stream_names: Optional[List[str]]=None, preloaded_streams: Optional[List[Dict]] = None, preloaded_header: Optional[Dict] = None):
+    def init_from_lab_recorder_xdf_file(cls, a_xdf_file: Path, should_load_full_file_data: bool = True, debug_print: bool = False, skipped_stream_names: Optional[List[str]] = None, preloaded_streams: Optional[List[Dict]] = None, preloaded_header: Optional[Dict] = None, build_timestamp_dfs: bool = True, lazy_non_eeg_raws: bool = False):
         """
 
             Conclusions: `stream_clock_times` is not really needed if auto-sync is working.
@@ -1104,12 +1183,12 @@ class LabRecorderXDF:
             _obj = cls.init_basic_from_lab_recorder_xdf_file(a_xdf_file=a_xdf_file, skipped_stream_names=skipped_stream_names, debug_print=debug_print)
         file_datetime = _obj.file_datetime
         if not should_load_full_file_data:
-            stream_infos, streams_timestamp_dfs = _obj.perform_process_xdf_streams(debug_print=debug_print)
+            stream_infos, streams_timestamp_dfs = _obj.perform_process_xdf_streams(debug_print=debug_print, build_timestamp_dfs=build_timestamp_dfs)
             stream_infos = _obj.stream_infos
             raws = _obj.datasets
             raws_dict = _obj.datasets_dict
         else:
-            stream_infos, streams_timestamp_dfs, datasets, datasets_dict = _obj.perform_load_xdf_streams(debug_print=debug_print) # #TODO 2026-03-02 17:19: - [ ] ValueError: Date must be datetime object in UTC: datetime.datetime(2026, 3, 1, 2, 9, 18, tzinfo=<UTC>)
+            stream_infos, streams_timestamp_dfs, datasets, datasets_dict = _obj.perform_load_xdf_streams(debug_print=debug_print, build_timestamp_dfs=build_timestamp_dfs, lazy_non_eeg_raws=lazy_non_eeg_raws)
             raws = datasets
             raws_dict = datasets_dict
 
@@ -1612,7 +1691,7 @@ class LabRecorderXDF:
             elif not ((n_channels == n_columns) and (len(timestamps) == n_t_stamps)):
                 return None
 
-            time_series_df = pd.DataFrame(time_series, columns=cls._get_channel_names_for_stream(stream_type, stream_name, n_columns))
+            time_series_df = pd.DataFrame(time_series, columns=cls.extract_channel_labels_from_stream_info(stream_info, stream_type, stream_name, n_columns))
             time_series_df['t'] = timestamps
             return time_series_df
 

@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
 
-from phopymnehelper.iograph_data import IOGraphProcessor
+from phopymnehelper.iograph_data import IOGRAPH_SQLITE_FILENAME, IOGraphProcessor
 
 
 def _write_csv(path: Path, times_ms: list[float], xs: list[float], ys: list[float], mtime: pd.Timestamp) -> None:
@@ -164,6 +166,94 @@ class TestIOGraphAdapters(unittest.TestCase):
             ["t_start", "t_duration", "session_index", "source_file_names", "parsed_filename_dt_start", "parsed_filename_dt_end"],
         )
         self.assertEqual(len(intervals_df), 1)
+
+
+def _write_sqlite(path: Path, rows: list[tuple[int, int, int, int | None, int | None]], *, started_at_us: int, ended_at_us: int, session_id: int = 1) -> None:
+    conn = sqlite3.connect(path)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE sessions (
+              session_id INTEGER PRIMARY KEY,
+              started_at_us INTEGER NOT NULL,
+              ended_at_us INTEGER,
+              app_version TEXT,
+              host TEXT
+            );
+            CREATE TABLE samples (
+              session_id INTEGER NOT NULL,
+              t_wall_us INTEGER NOT NULL,
+              t_mono_us INTEGER NOT NULL,
+              x INTEGER,
+              y INTEGER
+            );
+            """
+        )
+        conn.execute(
+            "INSERT INTO sessions (session_id, started_at_us, ended_at_us, app_version, host) VALUES (?, ?, ?, ?, ?)",
+            (session_id, started_at_us, ended_at_us, "test", "test-host"),
+        )
+        conn.executemany(
+            "INSERT INTO samples (session_id, t_wall_us, t_mono_us, x, y) VALUES (?, ?, ?, ?, ?)",
+            [(session_id, t_wall, t_mono, x, y) for t_wall, t_mono, x, y in rows],
+        )
+    finally:
+        conn.commit()
+        conn.close()
+
+
+class TestIOGraphSqlite(unittest.TestCase):
+    def test_sqlite_master_local_time_and_detail_unix(self) -> None:
+        wall = datetime(2026, 12, 9, 12, 6, 37, tzinfo=timezone.utc)
+        wall_us = int(wall.timestamp() * 1_000_000)
+        later_us = wall_us + 1_500_000
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / IOGRAPH_SQLITE_FILENAME
+            _write_sqlite(
+                db_path,
+                [(wall_us, 1500, 7, 8), (later_us, 3000, 9, 10), (later_us + 1000, 4000, None, None)],
+                started_at_us=wall_us,
+                ended_at_us=later_us,
+            )
+            master = IOGraphProcessor.read_sqlite_master(db_path)
+            self.assertEqual(len(master), 2)
+            self.assertEqual(master.iloc[0]["sample_time"], pd.Timestamp("2026-12-09 07:06:37"))
+            self.assertEqual(int(master.iloc[0]["time"]), 1)
+            self.assertEqual(master.iloc[0]["x"], 7)
+            self.assertEqual(master.iloc[0]["source_file_name"], f"{IOGRAPH_SQLITE_FILENAME}#session_1")
+            self.assertEqual(master.iloc[0]["parsed_filename_dt_start"], pd.Timestamp("2026-12-09 07:06:37"))
+            detail = IOGraphProcessor.sqlite_detail_df(db_path)
+            self.assertEqual(len(detail), 2)
+            self.assertAlmostEqual(float(detail.iloc[0]["t"]), wall_us / 1_000_000.0, places=6)
+            bounded = IOGraphProcessor.sqlite_detail_df(db_path, t_start_us=wall_us, t_end_us=later_us)
+            self.assertEqual(len(bounded), 1)
+            self.assertAlmostEqual(float(bounded.iloc[0]["t"]), wall_us / 1_000_000.0, places=6)
+
+
+    def test_from_directory_prefers_sqlite_over_overlapping_csv(self) -> None:
+        wall = datetime(2026, 12, 9, 12, 6, 37, tzinfo=timezone.utc)
+        wall_us = int(wall.timestamp() * 1_000_000)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            csv_path = root / "IOGraphica - 2026-12-09_07-06-37_0.0010h.csv"
+            _write_csv(csv_path, [0, 2000], [1.0, 99.0], [2.0, 98.0], pd.Timestamp("2026-12-09 08:00:00"))
+            _write_sqlite(
+                root / IOGRAPH_SQLITE_FILENAME,
+                [(wall_us, 0, 7, 8)],
+                started_at_us=wall_us,
+                ended_at_us=wall_us + 2_000_000,
+            )
+            processor = IOGraphProcessor.from_directory(root)
+            master = processor.master_df
+            self.assertEqual(len(master), 2)
+            overlap = master[master["sample_time"] == pd.Timestamp("2026-12-09 07:06:37")]
+            self.assertEqual(len(overlap), 1)
+            self.assertEqual(overlap.iloc[0]["x"], 7)
+            self.assertTrue(str(overlap.iloc[0]["source_file_name"]).startswith(IOGRAPH_SQLITE_FILENAME))
+            self.assertEqual(int(overlap.iloc[0]["session_index"]), 2)
+            tail = master[master["x"] == 99.0]
+            self.assertEqual(len(tail), 1)
+            self.assertEqual(tail.iloc[0]["source_file_name"], csv_path.name)
 
 
 if __name__ == "__main__":

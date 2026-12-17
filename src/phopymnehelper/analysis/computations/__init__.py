@@ -12,6 +12,8 @@ from phopymnehelper.analysis.computations.session_computation import LoadedSessi
 from phopymnehelper.analysis.computations.specific.ADHD_sleep_intrusions import ThetaDeltaSleepIntrusionComputation
 from phopymnehelper.analysis.computations.specific.amph_peri_event_spectrogram import AMPH_PERI_EVENT_PARAM_KEYS, AmphPeriEventSpectrogramComputation
 from phopymnehelper.analysis.computations.specific.bad_epochs import BAD_EPOCH_INTERVALS_TRACK_DEFAULT_NAME, BAD_EPOCHS_QC_PARAM_KEYS, BadEpochsQCComputation
+from phopymnehelper.analysis.computations.cognitive_spectral import compute_cognitive_spectral_series
+from phopymnehelper.analysis.computations.specific.cognitive_spectral_computation import COGNITIVE_SPECTRAL_PARAM_KEYS, CognitiveSpectralComputation
 from phopymnehelper.analysis.computations.specific.base import SpecificComputationBase
 from phopymnehelper.analysis.computations.specific.EEG_Spectograms import EEG_SPECTROGRAM_PARAM_KEYS, EEGSpectrogramComputation
 from phopymnehelper.analysis.computations.specific.eeg_manifold_computation import EEG_MANIFOLD_PARAM_KEYS, EEGManifoldComputation
@@ -32,6 +34,8 @@ __all__ = [
     "BatchSessionExecutor",
     "BatchSessionResult",
     "ComputationNode",
+    "COGNITIVE_SPECTRAL_PARAM_KEYS",
+    "CognitiveSpectralComputation",
     "ComputationRegistry",
     "DEFAULT_REGISTRY",
     "DiskComputationCache",
@@ -47,6 +51,7 @@ __all__ = [
     "FrameMentalStatesComputation",
     "FRONTAL_MIDLINE_THETA_PARAM_KEYS",
     "GFPBandPower",
+    "compute_cognitive_spectral_series",
     "compute_eeg_manifold_from_detailed_df",
     "GraphExecutor",
     "JAW_CLENCH_PROB_COLUMN",

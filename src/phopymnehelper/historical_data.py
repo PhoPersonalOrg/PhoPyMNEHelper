@@ -40,11 +40,12 @@ class HistoricalData:
     
     """
     modality_channels_dict = {'EEG': ['AF3', 'F7', 'F3', 'FC5', 'T7', 'P7', 'O1', 'O2', 'P8', 'T8', 'FC6', 'F4', 'F8', 'AF4'],
-                            'MOTION': ['AccX', 'AccY', 'AccZ', 'GyroX', 'GyroY', 'GyroZ'],
+                            'MOTION': ['Q0', 'Q1', 'Q2', 'Q3', 'AccX', 'AccY', 'AccZ', 'MagX', 'MagY', 'MagZ'],
+                            'MOTION_LEGACY_GYRO': ['AccX', 'AccY', 'AccZ', 'GyroX', 'GyroY', 'GyroZ'],
                             'GENERIC': ['AF3', 'F7', 'F3', 'FC5', 'T7', 'P7', 'O1', 'O2', 'P8', 'T8', 'FC6', 'F4', 'F8', 'AF4'],
     }
     
-    modality_sfreq_dict = {'EEG': 128, 'MOTION': 16,
+    modality_sfreq_dict = {'EEG': 128, 'MOTION': 32,
                            'GENERIC': 128, 
     }
 
@@ -53,22 +54,47 @@ class HistoricalData:
     
 
     @classmethod
-    def get_recording_files(cls, recordings_dir: Union[Path, List[Path]], recordings_extensions = ['.fif']):
+    def get_recording_files(cls, recordings_dir: Union[Path, List[Path]], recordings_extensions = ['.fif'], recursive: bool = False):
+        """Collect recording files under one or more roots.
+
+        When *recursive* is True, search with ``rglob`` (e.g. Flutter
+        ``session_*/recording.xdf`` trees). Default stays flat for FIF/CSV callers.
+        """
         found_recording_files = []
+        seen = set()
+        dirs = recordings_dir if isinstance(recordings_dir, (List, Tuple)) else [recordings_dir]
         for ext in recordings_extensions:
-            if isinstance(recordings_dir, (List, Tuple)):
-                ## iterate through to get the files
-                for a_recordings_dir in recordings_dir:
-                    found_recording_files.extend(a_recordings_dir.glob(f"*{ext}"))
-            else:
-                ## single file
-                found_recording_files.extend(recordings_dir.glob(f"*{ext}"))
-            # found_recording_files.extend(recordings_dir.glob(f"*{ext.upper()}"))
+            for a_recordings_dir in dirs:
+                a_dir = Path(a_recordings_dir)
+                if not a_dir.exists():
+                    continue
+                matcher = a_dir.rglob if recursive else a_dir.glob
+                n_seen = 0
+                for candidate in matcher(f"*{ext}"):
+                    n_seen += 1
+                    if n_seen % 40 == 0:
+                        time.sleep(0)
+                    if not candidate.is_file():
+                        continue
+                    try:
+                        key = candidate.resolve()
+                    except OSError:
+                        key = candidate
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    found_recording_files.append(candidate)
+                ## END for candidate in matcher(f"*{ext}")...
+
+            ## END for a_recordings_dir in dirs...
+
+        ## END for ext in recordings_extensions...
+
         try:
             found_recording_files.sort(key=lambda f: (-(f.stat().st_mtime), f.name.lower()[::-1]))
         except Exception as e:
             raise
-        
+
         return found_recording_files
 
 
@@ -82,6 +108,7 @@ class HistoricalData:
             '20250618-185519-Epoc X-raw.fif', # '20250618-185519'
             'eeg_data_2025-08-12T02-56-32.509841.csv',
             'LabRecorder_Apogee_2025-11-04T105347.435Z_eeg.xdf',
+            'session_2026-12-08T15-32-15.936809',
         """
         candidates = re.findall(r'\d{4}[-_]?\d{2}[-_]?\d{2}[ T_-]?\d{2}[:\-]?\d{2}[:\-]?\d{2}', filename)
         for cand in candidates:
@@ -101,6 +128,22 @@ class HistoricalData:
                 except ValueError:
                     continue
         raise ValueError(f"Filename '{filename}' does not contain a recognized datetime.")
+
+
+    @classmethod
+    def extract_datetime_from_path(cls, path: Union[Path, str]) -> datetime:
+        """Extract recording start datetime from the file basename, falling back to the parent folder name.
+        Supports nested exports like 'session_2026-12-08T15-32-15.936809/recording.xdf'.
+        """
+        path = Path(path)
+        try:
+            return cls.extract_datetime_from_filename(path.name)
+        except ValueError:
+            pass
+        try:
+            return cls.extract_datetime_from_filename(path.parent.name)
+        except ValueError:
+            raise ValueError(f"Path '{path}' does not contain a recognized datetime in its basename or parent folder name.")
 
 
 
