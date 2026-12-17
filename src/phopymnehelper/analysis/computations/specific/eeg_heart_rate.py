@@ -368,6 +368,8 @@ class EegHeartRateComputation(SpecificComputationBase):
     @classmethod
     def compute_eeg_heart_rate_from_raw(cls, raw_eeg: mne.io.BaseRaw, *, picks: str = "eeg", channel_names: Optional[Sequence[str]] = None, copy_raw: bool = False, chunk_s: float = EEG_HR_DEFAULT_CHUNK_S, chunk_overlap_s: float = EEG_HR_DEFAULT_CHUNK_OVERLAP_S, **compute_kw: Any) -> Dict[str, Any]:
         """Compute EEG-approx HR for one continuous raw segment (chunked for long recordings)."""
+        # from_raw accepts **compute_kw, so accepted_kwargs(from_raw) keeps global recipe keys such as mask_bad_annotated_times. Drop those before the strict samples call.
+        compute_kw = cls.accepted_kwargs(cls.compute_eeg_heart_rate_from_samples, compute_kw)
         raw = raw_eeg.copy() if copy_raw else raw_eeg
         raw.load_data()
         picks_idx = mne.pick_types(raw.info, eeg=True) if picks == "eeg" else mne.pick_channels(raw.info["ch_names"], include=picks)
